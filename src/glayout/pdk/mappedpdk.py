@@ -20,11 +20,12 @@ class SetupPDKFiles:
     """
 
     def __init__(
-        self, 
-        pdk_root: Optional[PathType] = None, 
-        klayout_drc_file: Optional[PathType] = None, 
+        self,
+        pdk_root: Optional[PathType] = None,
+        klayout_drc_file: Optional[PathType] = None,
+        klayout_lvs_file: Optional[PathType] = None,
         lvs_schematic_ref_file: Optional[PathType] = None,
-        lvs_setup_tcl_file: Optional[PathType] = None, 
+        lvs_setup_tcl_file: Optional[PathType] = None,
         magic_drc_file: Optional[PathType] = None,
         temp_dir: Optional[PathType] = None,
         pdk: Optional[str] = 'sky130'
@@ -32,21 +33,29 @@ class SetupPDKFiles:
         """Initializes the class with the required PDK files for DRC and LVS checks."""
         self.pdk = pdk
         self.temp_dir = temp_dir
-        
+        self.klayout_lvs_file = klayout_lvs_file
+
+        # Normalize ihp130 -> sg13g2
+        if pdk == 'ihp130':
+            pdk = 'sg13g2'
+            self.pdk = 'sg13g2'
+
+        # SG13G2 uses KLayout for both DRC and LVS (no Magic/Netgen)
+        _is_klayout_native = (pdk == 'sg13g2')
+
         if pdk_root is None:
             # condition for pdk_root not being provided
-            if klayout_drc_file is None: 
+            if klayout_drc_file is None:
                 raise ValueError("Please provide a Klayout DRC file if not providing PDK root!")
             else:
                 if not isinstance(klayout_drc_file, PathType):
                     raise ValueError("The file must be provided as a Path object or string")
                 else:
                     self.klayout_drc_file = klayout_drc_file
-            if pdk == 'ihp130':
-                self.klayout_drc_file = klayout_drc_file
+            if _is_klayout_native:
                 self.lvs_schematic_ref_file = None
                 self.lvs_setup_tcl_file = None
-                self.magic_drc_file = None    
+                self.magic_drc_file = None
             else:
                 if magic_drc_file is None:
                     raise ValueError("Please provide a magic DRC file")
@@ -55,7 +64,7 @@ class SetupPDKFiles:
                         raise ValueError("The files must be provided as Path objects or strings")
                     else:
                         self.magic_drc_file = magic_drc_file
-                
+
                 if lvs_schematic_ref_file is None or lvs_setup_tcl_file is None or magic_drc_file is None:
                     raise ValueError(f"""Please provide the following files:
                           - a spice file with subckt references(lvs_schematic_ref_file)
@@ -74,7 +83,7 @@ class SetupPDKFiles:
                 raise ValueError("pdk_root must be a Path object or string")
             # condition for pdk_root being provided
             self.pdk_root = pdk_root
-            
+
             if klayout_drc_file is None:
                 # condition for klayout_drc_file not being provided with pdk_root provided
                 if pdk == 'sky130':
@@ -82,45 +91,44 @@ class SetupPDKFiles:
                 elif pdk == 'gf180':
                     raise NotImplementedError("Klayout lvs is not supported for gf180 PDK")
                     ## It is supplied along with glayout package (at /pdk/gf180_mapped/), so we can use it from gLayout repo-root
+                elif pdk == 'sg13g2':
+                    klayout_drc_file = Path(pdk_root) / "ihp-sg13g2" / "libs.tech" / "klayout" / "tech" / "drc" / "ihp-sg13g2.drc"
                 else:
-                    raise ValueError("pdk must be either 'sky130' or 'gf180', others not supported!")
-            if pdk == 'ihp130':
-                lvs_schematic_ref_file= None
+                    raise ValueError(f"pdk must be 'sky130', 'gf180', or 'sg13g2', got '{pdk}'")
+            if _is_klayout_native:
+                lvs_schematic_ref_file = None
                 lvs_setup_tcl_file = None
-                magic_drc_file = None    
+                magic_drc_file = None
+                if klayout_lvs_file is None:
+                    klayout_lvs_file = Path(pdk_root) / "ihp-sg13g2" / "libs.tech" / "klayout" / "tech" / "lvs" / "sg13g2.lvs"
+                self.klayout_lvs_file = klayout_lvs_file
             else:
                 if lvs_schematic_ref_file is None:
                     if pdk == 'gf180':
                         ## It is supplied along with glayout package (at /pdk/gf180_mapped/), so we can use it from gLayout base
                         raise NotImplementedError("LVS is not supported for gf180 PDK")
-                    if pdk == 'ihp130':
-                        raise NotImplementedError("LVS is not supported for IHP130 PDK")
-                    
+
                     lvs_spice_file = Path(pdk_root) / "sky130A" / "libs.ref" / "sky130_fd_sc_hd" / "spice" / "sky130_fd_sc_hd.spice"
                     lvs_schematic_ref_file = Path(temp_dir) / "sky130_fd_sc_hd.spice"
                     self.write_custom_spice_to_file(lvs_spice_file, lvs_schematic_ref_file)
-                
+
                 if lvs_setup_tcl_file is None:
                     if pdk == 'gf180':
                         raise NotImplementedError("LVS is not supported for gf180 PDK")
                         ## It is supplied along with glayout package (at /pdk/gf180_mapped/), so we can use it from gLayout base
-                    if pdk == 'ihp130':
-                        raise NotImplementedError("LVS is not supported for IHP130 PDK")
-                        
+
                     dest_lvs_setup_tcl = temp_dir / "sky130A_setup.tcl"
                     lvs_setup_tcl_file = self.magic_netgen_file_exists(dest_lvs_setup_tcl, pdk_root)
-                    
+
                 if magic_drc_file is None:
                     if pdk == "sky130":
-                        dest_magic_drc = temp_dir / f"{pdk}A.magicrc"     
-                    elif pdk == "gf180": 
+                        dest_magic_drc = temp_dir / f"{pdk}A.magicrc"
+                    elif pdk == "gf180":
                         dest_magic_drc = temp_dir / f"{pdk}mcuC.magicrc"
-                    elif pdk == 'ihp130':
-                        raise NotImplementedError("LVS is not supported for IHP130 PDK")
-                        
+
                     magic_drc_file = self.magic_netgen_file_exists(dest_magic_drc, pdk_root)
-                    
-            
+
+
             self.klayout_drc_file = klayout_drc_file
             self.lvs_schematic_ref_file = lvs_schematic_ref_file
             self.lvs_setup_tcl_file = lvs_setup_tcl_file
@@ -224,6 +232,7 @@ X8    t4    A    VGND    VGND  sky130_fd_pr__nfet_01v8 m=1 mult=1 w=180000u l=15
         pdk_files = {
             'pdk_root': self.pdk_root,
             'klayout_drc_file': self.klayout_drc_file,
+            'klayout_lvs_file': self.klayout_lvs_file,
             'lvs_schematic_ref_file': self.lvs_schematic_ref_file,
             'lvs_setup_tcl_file': self.lvs_setup_tcl_file,
             'magic_drc_file': self.magic_drc_file,
@@ -325,8 +334,11 @@ class MappedPDK(Pdk):
         """Returns true if the layout is DRC clean and false if not
         Also saves detailed results to output_dir_or_file location as lyrdb
         layout can be passed as a file path or gdsfactory component"""
-        if not self.pdk_files['klayout_drc_file']:
-            raise NotImplementedError("no drc script for this pdk")
+        if not self.pdk_files.get('klayout_drc_file'):
+            raise RuntimeError(
+                f"No KLayout DRC file configured for PDK '{self.name}'. "
+                "Ensure PDK_ROOT is set and points to the PDK installation."
+            )
         # find layout gds file path
         tempdir = None
         if isinstance(layout, Component):
@@ -366,7 +378,18 @@ class MappedPDK(Pdk):
         version_tuple = tuple(map(int, kver.split('.')))
         
         # run klayout drc
-        if version_tuple <= (0, 29):
+        if self.name in ('sg13g2', 'ihp130'):
+            # IHP SG13G2 DRC deck uses its own argument names
+            drc_args = [
+                "klayout",
+                "-b",
+                "-r", str(self.pdk_files['klayout_drc_file']),
+                "-rd", "input=" + str(layout_path),
+                "-rd", "report=" + str(report_path),
+                "-rd", 'tables=main',
+                "-rd", "run_mode=deep",
+            ]
+        elif version_tuple <= (0, 29):
             drc_args = [
                 "klayout",
                 "-b",
@@ -446,9 +469,11 @@ class MappedPDK(Pdk):
                     - a file containing magic commands to be executed for DRC (magic_commands.tcl) 
                     - the .magicrc file for your PDK of choice
         """
-        if self.name == 'ihp130':
-            raise NotImplementedError("LVS not implemented yet for IHP-130 PDK")
-                 
+        if self.name in ('sg13g2', 'ihp130'):
+            raise NotImplementedError(
+                "Magic DRC is not available for SG13G2. Use pdk.drc() for KLayout DRC instead."
+            )
+
         def create_magic_commands_file(temp_dir):
             # magic commands file creation
             print("Defaulting to stale magic_commands.tcl")
@@ -658,9 +683,14 @@ custom_drc_save_report $::env(DESIGN_NAME) $::env(REPORTS_DIR)/$::env(DESIGN_NAM
         Returns:
             dict: a dictionary containing the result string and the subprocess code
         """
-        if self.name == 'ihp130':
-            raise NotImplementedError("LVS not implemented yet for IHP-130 PDK")
-        
+        if self.name in ('sg13g2', 'ihp130'):
+            return self.lvs_klayout(
+                layout=layout,
+                design_name=design_name,
+                netlist=netlist,
+                output_dir_or_file=output_file_path,
+            )
+
         def check_if_path_or_net_string(netlist: PathType):
             cdl_suffix = ".cdl"
             spice_suffix = ".spice"
@@ -947,8 +977,119 @@ exit
                         # shutil.copy(sim_path, str(Path.cwd() / f"{design_name}_sim.spice"))
             
         return {'magic_subproc_code': magic_subproc_code, 'netgen_subproc_code': netgen_subproc_code, 'result_str': result_str}
-                    
-    
+
+    def lvs_klayout(
+        self,
+        layout: Component | PathType,
+        design_name: str,
+        netlist: Optional[PathType] = None,
+        output_dir_or_file: Optional[PathType] = None,
+        run_mode: str = "flat",
+    ) -> dict:
+        """Runs LVS using KLayout's built-in LVS engine.
+
+        Used by PDKs that provide KLayout-native LVS rule decks (e.g. IHP SG13G2).
+
+        Args:
+            layout: Component or path to GDS file.
+            design_name: Top cell name.
+            netlist: Path to reference SPICE/CDL netlist. If None, extracts
+                     from component.info['netlist'].
+            output_dir_or_file: Where to save the .lvsdb report.
+            run_mode: KLayout LVS run mode ('flat' or 'deep').
+
+        Returns:
+            dict with 'result_str', 'subproc_code', and 'passed' keys.
+        """
+        klayout_lvs_file = self.pdk_files.get('klayout_lvs_file')
+        if not klayout_lvs_file:
+            raise NotImplementedError(
+                f"No KLayout LVS file configured for PDK '{self.name}'"
+            )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_path = Path(temp_dir)
+            gds_path = temp_path / f"{design_name}.gds"
+            report_path = temp_path / f"{design_name}.lvsdb"
+            ext_netlist_path = temp_path / f"{design_name}_extracted.cir"
+
+            # Write layout to GDS
+            if isinstance(layout, Component):
+                layout.write_gds(str(gds_path))
+            else:
+                shutil.copy(str(layout), str(gds_path))
+
+            # Handle netlist
+            netlist_path = None
+            if netlist is not None:
+                netlist_path = Path(netlist).resolve()
+            elif isinstance(layout, Component) and 'netlist' in layout.info:
+                netlist_content = layout.info['netlist']
+                netlist_path = temp_path / f"{design_name}.spice"
+                if isinstance(netlist_content, str):
+                    netlist_str = netlist_content
+                else:
+                    netlist_str = netlist_content.generate_netlist()
+                with open(netlist_path, 'w') as f:
+                    f.write(netlist_str)
+
+            # Build KLayout LVS command
+            lvs_args = [
+                "klayout", "-b",
+                "-r", str(klayout_lvs_file),
+                "-rd", f"input={gds_path}",
+                "-rd", f"report={report_path}",
+                "-rd", f"topcell={design_name}",
+                "-rd", f"run_mode={run_mode}",
+                "-rd", f"target_netlist={ext_netlist_path}",
+            ]
+
+            if netlist_path is not None:
+                lvs_args.extend(["-rd", f"schematic={netlist_path}"])
+            else:
+                lvs_args.extend(["-rd", "net_only=true"])
+
+            print(f"Running KLayout LVS for {design_name}...")
+            result = subprocess.run(lvs_args, capture_output=True, text=True)
+            subproc_code = result.returncode
+
+            # Parse results from stdout (KLayout LVS .lvsdb is not XML)
+            result_str = ""
+            passed = False
+            stdout = result.stdout or ""
+
+            # KLayout LVS prints match/mismatch to stdout
+            if "Netlists match" in stdout:
+                passed = True
+                result_str = "LVS PASSED: Netlists match"
+            elif "Netlists don't match" in stdout:
+                passed = False
+                result_str = "LVS FAILED: Netlists don't match"
+            elif report_path.exists():
+                result_str = f"LVS completed. Report at {report_path}"
+            else:
+                result_str = "LVS report was not generated"
+
+            if result.stderr:
+                result_str += f"\nstderr: {result.stderr[:500]}"
+
+            # Copy report if output path specified
+            if output_dir_or_file is not None and report_path.exists():
+                out_path = Path(output_dir_or_file)
+                if out_path.is_dir():
+                    shutil.copy(str(report_path), str(out_path / report_path.name))
+                else:
+                    out_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(str(report_path), str(out_path))
+
+            print(result_str)
+
+        return {
+            'subproc_code': subproc_code,
+            'result_str': result_str,
+            'passed': passed,
+        }
+
     @validate_arguments
     def has_required_glayers(self, layers_required: list[str]):
         """Raises ValueError if any of the generic layers in layers_required: list[str]
