@@ -244,3 +244,11 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# DRC/LVS reports (generated)
+klayout_drc/
+klayout_lvs/
+
+# Session tracking
+SESSION_LOG.md
+CLAUDE.md
