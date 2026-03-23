@@ -64,7 +64,10 @@ def sg13g2_npn(
         )
 
     pdk_path = Path(pdk_root) / "ihp-sg13g2"
-    pcell_lib = pdk_path / "libs.tech" / "klayout" / "python" / "sg13g2_pycell_lib"
+    pcell_base = pdk_path / "libs.tech" / "klayout" / "python"
+    pcell_lib = pcell_base / "sg13g2_pycell_lib"
+    cni_path = pcell_base / "pycell4klayout-api" / "source" / "python"
+
     if not pcell_lib.exists():
         raise FileNotFoundError(
             f"IHP pcell library not found at {pcell_lib}. "
@@ -85,76 +88,59 @@ def sg13g2_npn(
         gds_path = Path(output_dir) / f"{cell_name}.gds"
         gds_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # KLayout Ruby script to generate the pcell
-    klayout_script = f"""
+    # KLayout Python script to generate the pcell
+    klayout_script = f'''
 import pya
 import sys
 import os
 
-# Setup paths
+# Setup paths for cni API and pcell library
 pdk_root = os.environ.get("PDK_ROOT", "")
-pdk_path = os.path.join(pdk_root, "ihp-sg13g2")
-tech_path = os.path.join(pdk_path, "libs.tech", "klayout", "tech")
+pcell_base = os.path.join(pdk_root, "ihp-sg13g2", "libs.tech", "klayout", "python")
+cni_path = os.path.join(pcell_base, "pycell4klayout-api", "source", "python")
 
-# Load technology
-tech = pya.Technology.technology_by_name("sg13g2")
-if tech is None:
-    tech_file = os.path.join(tech_path, "sg13g2.lyt")
-    if os.path.exists(tech_file):
-        tech = pya.Technology.create_technology("sg13g2")
-        tech.load(tech_file)
+sys.path.insert(0, cni_path)
+sys.path.insert(0, pcell_base)
 
-# Create layout
-layout = pya.Layout()
-layout.dbu = 0.001  # 1nm database unit
+# Load cni API and pcell library (registers SG13_dev library)
+import cni
+import sg13g2_pycell_lib
 
-# Load pcell library
-pcell_lib_path = os.path.join(pdk_path, "libs.tech", "klayout", "python", "sg13g2_pycell_lib")
-if pcell_lib_path not in sys.path:
-    sys.path.insert(0, pcell_lib_path)
-
-# Find the library
+# Find the SG13_dev library
 lib = None
-for l in pya.Library.library_ids():
-    lib_obj = pya.Library.library_by_id(l)
-    if lib_obj and "sg13g2" in lib_obj.name().lower():
+for lid in pya.Library.library_ids():
+    lib_obj = pya.Library.library_by_id(lid)
+    if lib_obj and lib_obj.name() == "SG13_dev":
         lib = lib_obj
         break
 
 if lib is None:
-    print("ERROR: sg13g2 pcell library not loaded", file=sys.stderr)
+    print("ERROR: SG13_dev pcell library not loaded", file=sys.stderr)
     sys.exit(1)
 
-# Find the pcell
-pcell_decl = None
-for i in range(lib.layout().pcell_declaration_names().__len__()):
-    name = lib.layout().pcell_declaration_names()[i]
-    if name == "{variant}":
-        pcell_id = lib.layout().pcell_id(name)
-        pcell_decl = lib.layout().pcell_declaration(name)
-        break
+# Create layout and instantiate pcell
+layout = pya.Layout()
+layout.dbu = 0.001
 
-if pcell_decl is None:
-    print("ERROR: pcell '{variant}' not found in library", file=sys.stderr)
-    sys.exit(1)
-
-# Set parameters
 params = {{
     "le": "{emitter_length}u",
     "we": "{emitter_width}u",
     "Nx": {nx},
 }}
 
-# Create pcell variant
+pcell_var = layout.create_cell("{variant}", "SG13_dev", params)
+if pcell_var is None:
+    print("ERROR: Failed to create pcell {variant}", file=sys.stderr)
+    sys.exit(1)
+
+# Create top cell and flatten
 top = layout.create_cell("{cell_name}")
-pcell_var = layout.create_cell("{variant}", lib.name(), params)
 top.insert(pya.CellInstArray(pcell_var.cell_index(), pya.Trans()))
 top.flatten(1)
 
-# Save
 layout.write("{gds_path}")
-print("SUCCESS: {gds_path}")
-"""
+print("SUCCESS")
+'''
 
     script_path = gds_path.with_suffix(".py")
     with open(script_path, "w") as f:
