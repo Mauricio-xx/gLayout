@@ -1030,6 +1030,31 @@ exit
                     netlist_str = netlist_content
                 else:
                     netlist_str = netlist_content.generate_netlist()
+                # Rename top-level subcircuit to match the GDS cell name
+                # so KLayout LVS can find the schematic counterpart
+                import re
+                lines = netlist_str.strip().split('\n')
+                # Find the LAST .subckt/.ends pair (the top-level circuit)
+                last_subckt_idx = None
+                last_ends_idx = None
+                for i, line in enumerate(lines):
+                    if line.strip().lower().startswith('.subckt'):
+                        last_subckt_idx = i
+                    if line.strip().lower().startswith('.ends'):
+                        last_ends_idx = i
+                if last_subckt_idx is not None:
+                    parts = lines[last_subckt_idx].split()
+                    old_name = parts[1]
+                    parts[1] = design_name
+                    lines[last_subckt_idx] = ' '.join(parts)
+                    if last_ends_idx is not None:
+                        ends_parts = lines[last_ends_idx].split()
+                        if len(ends_parts) > 1:
+                            ends_parts[1] = design_name
+                        else:
+                            ends_parts.append(design_name)
+                        lines[last_ends_idx] = ' '.join(ends_parts)
+                    netlist_str = '\n'.join(lines)
                 with open(netlist_path, 'w') as f:
                     f.write(netlist_str)
 
