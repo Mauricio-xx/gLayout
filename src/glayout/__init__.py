@@ -26,9 +26,10 @@ try:
 except ImportError:
     gf180 = None
 try:
-    from .pdk.ihp130_mapped import ihp130_mapped_pdk as ihp130
+    from .pdk.sg13g2_mapped import sg13g2_mapped_pdk as sg13g2
 except ImportError:
-    ihp130 = None
+    sg13g2 = None
+ihp130 = sg13g2  # backward-compatible alias
 
 # Primitive components
 from .primitives.via_gen import via_stack, via_array
@@ -126,4 +127,6 @@ __all__ = [
     "align_comp_to_port",
     "sky130",
     "gf180",
+    "sg13g2",
+    "ihp130",
 ]
