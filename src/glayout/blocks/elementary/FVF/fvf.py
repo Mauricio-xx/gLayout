@@ -54,6 +54,43 @@ def fvf_netlist(fet_1: Component, fet_2: Component) -> Netlist:
 
          return netlist
 
+def add_fvf_labels(fvf_in: Component, pdk: MappedPDK) -> Component:
+    """Add LVS port labels to FVF using PDK-agnostic layer mappings.
+
+    Places pin rectangles and text labels on the appropriate metal
+    pin/label layers so that KLayout LVS can identify top-level ports.
+    Label names match the netlist nodes: VIN, VBULK, VOUT, Ib.
+    """
+    fvf_in.unlock()
+    move_info = list()
+
+    # VBULK on met1 (bulk/substrate tie)
+    vbulk_label = rectangle(layer=pdk.get_glayer("met1_pin"), size=(0.5, 0.5), centered=True).copy()
+    vbulk_label.add_label(text="VBULK", layer=pdk.get_glayer("met1_label"))
+    move_info.append((vbulk_label, fvf_in.ports["B_tie_N_top_met_N"], None))
+
+    # Ib on met2 (current bias at drain of fet_1)
+    ib_label = rectangle(layer=pdk.get_glayer("met2_pin"), size=(0.5, 0.5), centered=True).copy()
+    ib_label.add_label(text="Ib", layer=pdk.get_glayer("met2_label"))
+    move_info.append((ib_label, fvf_in.ports["A_drain_bottom_met_N"], None))
+
+    # VOUT on met2 (output at source of fet_1 / drain of fet_2)
+    vout_label = rectangle(layer=pdk.get_glayer("met2_pin"), size=(0.5, 0.5), centered=True).copy()
+    vout_label.add_label(text="VOUT", layer=pdk.get_glayer("met2_label"))
+    move_info.append((vout_label, fvf_in.ports["A_source_bottom_met_N"], None))
+
+    # VIN on met1 (input gate of fet_1)
+    vin_label = rectangle(layer=pdk.get_glayer("met1_pin"), size=(0.5, 0.5), centered=True).copy()
+    vin_label.add_label(text="VIN", layer=pdk.get_glayer("met1_label"))
+    move_info.append((vin_label, fvf_in.ports["A_multiplier_0_gate_S"], None))
+
+    for comp, prt, alignment in move_info:
+        alignment = ('c', 'b') if alignment is None else alignment
+        compref = align_comp_to_port(comp, prt, alignment=alignment)
+        fvf_in.add(compref)
+    return fvf_in.flatten()
+
+
 def sky130_add_fvf_labels(fvf_in: Component) -> Component:
     
     fvf_in.unlock()
@@ -154,14 +191,18 @@ def  flipped_voltage_follower(
     
     #Routing
     viam2m3 = via_stack(pdk, "met2", "met3", centered=True)
+    via_dim = evaluate_bbox(viam2m3)[0]
+    met3_sep = pdk.get_grule("met3")["min_separation"]
+    # offset must keep met3 edges from adjacent vias at least met3_sep apart
+    via_offset = via_dim + met3_sep
     drain_1_via = top_level << viam2m3
     source_1_via = top_level << viam2m3
     drain_2_via = top_level << viam2m3
     gate_2_via = top_level << viam2m3
-    drain_1_via.move(fet_1_ref.ports["multiplier_0_drain_W"].center).movex(-0.5*evaluate_bbox(fet_1)[1])
-    source_1_via.move(fet_1_ref.ports["multiplier_0_source_E"].center).movex(1.5)
-    drain_2_via.move(fet_2_ref.ports["multiplier_0_drain_W"].center).movex(-1.5)
-    gate_2_via.move(fet_2_ref.ports["multiplier_0_gate_E"].center).movex(1)
+    drain_1_via.move(fet_1_ref.ports["multiplier_0_drain_W"].center).movex(-via_offset)
+    source_1_via.move(fet_1_ref.ports["multiplier_0_source_E"].center).movex(via_offset)
+    drain_2_via.move(fet_2_ref.ports["multiplier_0_drain_W"].center).movex(-via_offset)
+    gate_2_via.move(fet_2_ref.ports["multiplier_0_gate_E"].center).movex(via_offset)
 
     top_level << straight_route(pdk, fet_1_ref.ports["multiplier_0_source_E"], source_1_via.ports["bottom_met_W"])
     top_level << straight_route(pdk, fet_2_ref.ports["multiplier_0_drain_W"], drain_2_via.ports["bottom_met_E"])
@@ -185,21 +226,20 @@ def  flipped_voltage_follower(
         top_level.add_padding(layers=(pdk.get_glayer("nwell"),),default= 1 )
  
     component = component_snap_to_grid(rename_ports_by_orientation(top_level))
-    #component = rename_ports_by_orientation(top_level)
 
     # Store netlist as string for LVS (avoids gymnasium info dict type restrictions)
-    # Compatible with both gdsfactory 7.7.0 and 7.16.0+ strict Pydantic validation
     netlist_obj = fvf_netlist(fet_1, fet_2)
     component.info['netlist'] = netlist_obj.generate_netlist()
-    # Store the Netlist object for hierarchical netlist building (used by lvcm.py etc.)
     component.info['netlist_obj'] = netlist_obj
-    # Store serialized netlist data for reconstruction if needed
     component.info['netlist_data'] = {
         'circuit_name': netlist_obj.circuit_name,
         'nodes': netlist_obj.nodes,
         'source_netlist': netlist_obj.source_netlist
     }
-    
+
+    # Add LVS port labels using PDK-specific pin/label layers
+    component = add_fvf_labels(component, pdk)
+
     return component
 
 if __name__=="__main__":
