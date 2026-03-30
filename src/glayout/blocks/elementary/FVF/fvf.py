@@ -166,9 +166,16 @@ def  flipped_voltage_follower(
     device = device_map.get(device_type)
 
     if device_type == "nmos":
-        kwargs["with_dnwell"] = False  # Set the parameter dynamically
+        kwargs["with_dnwell"] = False
 
-    
+    # Dummy transistors short gate to S/D on met1. KLayout LVS flat extraction
+    # sees this as a net merge between VIN and VOUT through shared met1 bars.
+    # Magic+Netgen handle dummies as parallel subcircuits and don't have this issue.
+    # Disable dummies for PDKs using KLayout-native LVS.
+    if pdk.name in ('sg13g2', 'ihp130'):
+        dummy_1 = (False, False)
+        dummy_2 = (False, False)
+
     fet_1 = device(pdk, width=width[0], fingers=fingers[0], multipliers=multipliers[0], with_dummy=dummy_1, with_substrate_tap=False, length=length[0], tie_layers=tie_layers1, sd_rmult=sd_rmult, **kwargs)
     fet_2 = device(pdk, width=width[1], fingers=fingers[1], multipliers=multipliers[1], with_dummy=dummy_2, with_substrate_tap=False, length=length[1], tie_layers=tie_layers2, sd_rmult=sd_rmult, **kwargs)
     well = "pwell" if device == nmos else "nwell" 
