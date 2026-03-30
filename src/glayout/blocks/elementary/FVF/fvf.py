@@ -57,38 +57,31 @@ def fvf_netlist(fet_1: Component, fet_2: Component) -> Netlist:
 def add_fvf_labels(fvf_in: Component, pdk: MappedPDK) -> Component:
     """Add LVS port labels to FVF using PDK-agnostic layer mappings.
 
-    Places pin rectangles and text labels on the appropriate metal
-    pin/label layers so that KLayout LVS can identify top-level ports.
-    Label names match the netlist nodes: VIN, VBULK, VOUT, Ib.
+    Places text labels directly at port centers on the appropriate metal
+    text layers (datatype 25 for IHP) so that KLayout LVS can identify
+    top-level nets. Label names match the netlist nodes: VIN, VBULK, VOUT, Ib.
     """
     fvf_in.unlock()
-    move_info = list()
 
-    # VBULK on met1 (bulk/substrate tie)
-    vbulk_label = rectangle(layer=pdk.get_glayer("met1_pin"), size=(0.5, 0.5), centered=True).copy()
-    vbulk_label.add_label(text="VBULK", layer=pdk.get_glayer("met1_label"))
-    move_info.append((vbulk_label, fvf_in.ports["B_tie_N_top_met_N"], None))
+    # Map port names to label text and metal label layer.
+    # The port must be on the same metal conductor as the label layer.
+    label_map = [
+        ("VBULK", "B_tie_N_top_met_N",           "met1_label"),
+        ("Ib",    "A_drain_bottom_met_N",         "met2_label"),
+        ("VOUT",  "A_source_bottom_met_N",        "met2_label"),
+        ("VIN",   "A_multiplier_0_gate_S",        "met1_label"),
+    ]
 
-    # Ib on met2 (current bias at drain of fet_1)
-    ib_label = rectangle(layer=pdk.get_glayer("met2_pin"), size=(0.5, 0.5), centered=True).copy()
-    ib_label.add_label(text="Ib", layer=pdk.get_glayer("met2_label"))
-    move_info.append((ib_label, fvf_in.ports["A_drain_bottom_met_N"], None))
+    for text, port_name, label_layer in label_map:
+        if port_name in fvf_in.ports:
+            port = fvf_in.ports[port_name]
+            fvf_in.add_label(
+                text=text,
+                position=port.center,
+                layer=pdk.get_glayer(label_layer),
+            )
 
-    # VOUT on met2 (output at source of fet_1 / drain of fet_2)
-    vout_label = rectangle(layer=pdk.get_glayer("met2_pin"), size=(0.5, 0.5), centered=True).copy()
-    vout_label.add_label(text="VOUT", layer=pdk.get_glayer("met2_label"))
-    move_info.append((vout_label, fvf_in.ports["A_source_bottom_met_N"], None))
-
-    # VIN on met1 (input gate of fet_1)
-    vin_label = rectangle(layer=pdk.get_glayer("met1_pin"), size=(0.5, 0.5), centered=True).copy()
-    vin_label.add_label(text="VIN", layer=pdk.get_glayer("met1_label"))
-    move_info.append((vin_label, fvf_in.ports["A_multiplier_0_gate_S"], None))
-
-    for comp, prt, alignment in move_info:
-        alignment = ('c', 'b') if alignment is None else alignment
-        compref = align_comp_to_port(comp, prt, alignment=alignment)
-        fvf_in.add(compref)
-    return fvf_in.flatten()
+    return fvf_in
 
 
 def sky130_add_fvf_labels(fvf_in: Component) -> Component:

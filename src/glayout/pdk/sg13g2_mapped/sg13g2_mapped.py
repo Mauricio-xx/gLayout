@@ -215,6 +215,7 @@ sg13g2_mapped_pdk = MappedPDK(
     default_decorator=sg13g2_remove_nsd,
 )
 
-# GDS write settings: 1nm precision (IHP grid = 5nm)
+# GDS write settings: 1nm precision, 5nm layout grid per IHP DRC rules
 sg13g2_mapped_pdk.gds_write_settings.precision = 1e-9
+sg13g2_mapped_pdk.grid_size = 0.005  # 5nm grid (IHP DRC GRID = 5.nm)
 sg13g2_mapped_pdk.cell_decorator_settings.cache = False

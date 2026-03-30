@@ -978,6 +978,156 @@ exit
             
         return {'magic_subproc_code': magic_subproc_code, 'netgen_subproc_code': netgen_subproc_code, 'result_str': result_str}
 
+    @staticmethod
+    def _flatten_netlist_for_lvs(netlist_str: str, top_name: str) -> str:
+        """Flatten a hierarchical SPICE netlist into a single flat subcircuit.
+
+        KLayout LVS extracts flat M-instances from the layout. The schematic
+        netlist must match this format: a single .subckt with M device lines,
+        no intermediate subcircuit hierarchy.
+
+        This method:
+        1. Parses all .subckt definitions
+        2. Inlines subcircuit instances (X lines) recursively
+        3. Filters out dummy devices (all terminals on same net)
+        4. Renames the top-level subcircuit to match the GDS cell name
+        """
+        lines = netlist_str.strip().split('\n')
+
+        # Parse subcircuit definitions
+        subckts = {}  # name -> {'ports': [...], 'body': [...], 'params': str}
+        current_subckt = None
+        current_body = []
+        current_ports = []
+        current_params = ""
+
+        for line in lines:
+            stripped = line.strip()
+            if stripped.lower().startswith('.subckt'):
+                parts = stripped.split()
+                current_subckt = parts[1]
+                # Ports are tokens before any param assignments (key=value)
+                port_tokens = []
+                param_tokens = []
+                for tok in parts[2:]:
+                    if '=' in tok:
+                        param_tokens.append(tok)
+                    else:
+                        port_tokens.append(tok)
+                current_ports = port_tokens
+                current_params = ' '.join(param_tokens)
+                current_body = []
+            elif stripped.lower().startswith('.ends'):
+                if current_subckt:
+                    subckts[current_subckt] = {
+                        'ports': current_ports,
+                        'body': current_body,
+                        'params': current_params,
+                    }
+                current_subckt = None
+            elif current_subckt is not None:
+                current_body.append(stripped)
+
+        if not subckts:
+            return netlist_str
+
+        # Find the top-level subcircuit (last defined)
+        top_subckt_name = list(subckts.keys())[-1]
+        top_def = subckts[top_subckt_name]
+
+        # Inline subcircuit instances recursively
+        def inline_instances(body_lines, depth=0):
+            """Expand X-instances into flat M-instances."""
+            if depth > 10:
+                return body_lines
+            result = []
+            inst_counter = [0]
+            for line in body_lines:
+                if not line.startswith('X'):
+                    result.append(line)
+                    continue
+                parts = line.split()
+                inst_name = parts[0]
+                # Find where the subcircuit name is (last non-param token)
+                tokens = parts[1:]
+                net_tokens = []
+                param_tokens = []
+                subckt_ref = None
+                for tok in tokens:
+                    if '=' in tok:
+                        param_tokens.append(tok)
+                    else:
+                        net_tokens.append(tok)
+                # Last net_token is the subcircuit name
+                if net_tokens:
+                    subckt_ref = net_tokens[-1]
+                    actual_nets = net_tokens[:-1]
+                else:
+                    result.append(line)
+                    continue
+
+                if subckt_ref not in subckts:
+                    # Leaf device (e.g., sg13_lv_nmos) -- convert X to M
+                    m_name = f"M{inst_counter[0]}"
+                    inst_counter[0] += 1
+                    m_line = f"{m_name} {' '.join(actual_nets)} {subckt_ref}"
+                    if param_tokens:
+                        m_line += ' ' + ' '.join(param_tokens)
+                    # Skip dummy devices (all terminals = same net)
+                    unique_nets = set(actual_nets)
+                    if len(unique_nets) <= 1:
+                        continue
+                    result.append(m_line)
+                else:
+                    # Inline the subcircuit
+                    sub_def = subckts[subckt_ref]
+                    sub_ports = sub_def['ports']
+                    # Build port-to-net mapping
+                    net_map = {}
+                    for i, port in enumerate(sub_ports):
+                        if i < len(actual_nets):
+                            net_map[port] = actual_nets[i]
+                    # Build param value mapping from instance params
+                    # Instance: X0 ... NMOS l=2.366 w=6.606 m=2
+                    # Subckt body: XMAIN D G S B sg13_lv_nmos l={l} w={w}
+                    param_vals = {}
+                    for pt in param_tokens:
+                        if '=' in pt:
+                            k, v = pt.split('=', 1)
+                            param_vals[k] = v
+                    # Also parse subckt-level default params
+                    if sub_def['params']:
+                        for pt in sub_def['params'].split():
+                            if '=' in pt:
+                                k, v = pt.split('=', 1)
+                                if k not in param_vals:
+                                    param_vals[k] = v
+                    # Map body lines with net + param substitution
+                    import re
+                    mapped_body = []
+                    for sub_line in sub_def['body']:
+                        mapped = sub_line
+                        for port, net in net_map.items():
+                            mapped = re.sub(
+                                r'\b' + re.escape(port) + r'\b',
+                                net, mapped
+                            )
+                        # Substitute {param} references with values
+                        for pk, pv in param_vals.items():
+                            mapped = mapped.replace('{' + pk + '}', pv)
+                        mapped_body.append(mapped)
+                    result.extend(inline_instances(mapped_body, depth + 1))
+            return result
+
+        flat_body = inline_instances(top_def['body'])
+
+        # Build the flat netlist
+        port_str = ' '.join(top_def['ports'])
+        out_lines = [f".subckt {top_name} {port_str}"]
+        out_lines.extend(flat_body)
+        out_lines.append(f".ends {top_name}")
+        return '\n'.join(out_lines)
+
     def lvs_klayout(
         self,
         layout: Component | PathType,
@@ -1030,31 +1180,11 @@ exit
                     netlist_str = netlist_content
                 else:
                     netlist_str = netlist_content.generate_netlist()
-                # Rename top-level subcircuit to match the GDS cell name
-                # so KLayout LVS can find the schematic counterpart
-                import re
-                lines = netlist_str.strip().split('\n')
-                # Find the LAST .subckt/.ends pair (the top-level circuit)
-                last_subckt_idx = None
-                last_ends_idx = None
-                for i, line in enumerate(lines):
-                    if line.strip().lower().startswith('.subckt'):
-                        last_subckt_idx = i
-                    if line.strip().lower().startswith('.ends'):
-                        last_ends_idx = i
-                if last_subckt_idx is not None:
-                    parts = lines[last_subckt_idx].split()
-                    old_name = parts[1]
-                    parts[1] = design_name
-                    lines[last_subckt_idx] = ' '.join(parts)
-                    if last_ends_idx is not None:
-                        ends_parts = lines[last_ends_idx].split()
-                        if len(ends_parts) > 1:
-                            ends_parts[1] = design_name
-                        else:
-                            ends_parts.append(design_name)
-                        lines[last_ends_idx] = ' '.join(ends_parts)
-                    netlist_str = '\n'.join(lines)
+                # Flatten hierarchical netlist for KLayout LVS compatibility.
+                # KLayout extracts flat M-instances; the schematic must match.
+                netlist_str = self._flatten_netlist_for_lvs(
+                    netlist_str, design_name
+                )
                 with open(netlist_path, 'w') as f:
                     f.write(netlist_str)
 
