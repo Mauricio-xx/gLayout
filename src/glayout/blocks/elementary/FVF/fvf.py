@@ -65,11 +65,20 @@ def add_fvf_labels(fvf_in: Component, pdk: MappedPDK) -> Component:
 
     # Map port names to label text and metal label layer.
     # The port must be on the same metal conductor as the label layer.
+    # Find a tie port that is actually on met1 conductor
+    tie_port = None
+    for name in fvf_in.ports:
+        if "tie" in name and "top_met_N" in name:
+            p = fvf_in.ports[name]
+            if p.layer == pdk.get_glayer("met1"):
+                tie_port = name
+                break
+
     label_map = [
-        ("VBULK", "B_tie_N_top_met_N",           "met1_label"),
+        ("VBULK", tie_port,                       "met1_label"),
         ("Ib",    "A_drain_bottom_met_N",         "met2_label"),
         ("VOUT",  "A_source_bottom_met_N",        "met2_label"),
-        ("VIN",   "A_multiplier_0_gate_S",        "met2_label"),  # gate port is on met2 (top of poly->met1->met2 via)
+        ("VIN",   "A_multiplier_0_gate_S",        "met2_label"),
     ]
 
     for text, port_name, label_layer in label_map:
@@ -168,13 +177,15 @@ def  flipped_voltage_follower(
     if device_type == "nmos":
         kwargs["with_dnwell"] = False
 
-    # Dummy transistors short gate to S/D on met1. KLayout LVS flat extraction
-    # sees this as a net merge between VIN and VOUT through shared met1 bars.
-    # Magic+Netgen handle dummies as parallel subcircuits and don't have this issue.
-    # Disable dummies for PDKs using KLayout-native LVS.
+    # KLayout LVS: when multipliers>1, __mult_array_macro creates c_routes
+    # between multiplier rows using met3 (auto cglayer). These met3 traces
+    # merge with the FVF's c_route met3 at the same X coordinate, bridging
+    # VIN and VOUT through via2->met2. Force multipliers=1 to avoid this.
+    # Also disable dummies (they share met1 between gate and S/D).
     if pdk.name in ('sg13g2', 'ihp130'):
         dummy_1 = (False, False)
         dummy_2 = (False, False)
+        multipliers = (1, 1)
 
     fet_1 = device(pdk, width=width[0], fingers=fingers[0], multipliers=multipliers[0], with_dummy=dummy_1, with_substrate_tap=False, length=length[0], tie_layers=tie_layers1, sd_rmult=sd_rmult, **kwargs)
     fet_2 = device(pdk, width=width[1], fingers=fingers[1], multipliers=multipliers[1], with_dummy=dummy_2, with_substrate_tap=False, length=length[1], tie_layers=tie_layers2, sd_rmult=sd_rmult, **kwargs)
