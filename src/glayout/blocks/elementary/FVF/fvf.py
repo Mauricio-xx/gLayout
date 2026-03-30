@@ -69,7 +69,7 @@ def add_fvf_labels(fvf_in: Component, pdk: MappedPDK) -> Component:
         ("VBULK", "B_tie_N_top_met_N",           "met1_label"),
         ("Ib",    "A_drain_bottom_met_N",         "met2_label"),
         ("VOUT",  "A_source_bottom_met_N",        "met2_label"),
-        ("VIN",   "A_multiplier_0_gate_S",        "met1_label"),
+        ("VIN",   "A_multiplier_0_gate_S",        "met2_label"),  # gate port is on met2 (top of poly->met1->met2 via)
     ]
 
     for text, port_name, label_layer in label_map:
