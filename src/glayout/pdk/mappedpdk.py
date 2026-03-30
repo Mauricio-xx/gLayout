@@ -1070,9 +1070,30 @@ exit
                     # Leaf device (e.g., sg13_lv_nmos) -- convert X to M
                     m_name = f"M{inst_counter[0]}"
                     inst_counter[0] += 1
+                    # Round W/L params to match KLayout extraction precision
+                    # KLayout extracts W/L in um with 2 decimal places
+                    rounded_params = []
+                    for pt in param_tokens:
+                        if '=' in pt:
+                            k, v = pt.split('=', 1)
+                            if k.lower() in ('l', 'w'):
+                                try:
+                                    import math
+                                    # Round to 10nm grid (same as KLayout extraction)
+                                    val_nm = float(v) * 1000  # um to nm
+                                    val_rounded = math.ceil(val_nm / 10) * 10 / 1000  # ceil to 10nm, back to um
+                                    rounded_params.append(f"{k}={val_rounded:.2f}u")
+                                except ValueError:
+                                    rounded_params.append(pt)
+                            elif k.lower() == 'm':
+                                continue  # drop m= (KLayout extracts total W)
+                            else:
+                                rounded_params.append(pt)
+                        else:
+                            rounded_params.append(pt)
                     m_line = f"{m_name} {' '.join(actual_nets)} {subckt_ref}"
-                    if param_tokens:
-                        m_line += ' ' + ' '.join(param_tokens)
+                    if rounded_params:
+                        m_line += ' ' + ' '.join(rounded_params)
                     # Skip dummy devices (all terminals = same net)
                     unique_nets = set(actual_nets)
                     if len(unique_nets) <= 1:
