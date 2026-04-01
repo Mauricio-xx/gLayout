@@ -162,6 +162,21 @@ def  low_voltage_cmirror(
     top_level << straight_route(pdk, fet_3_ref.ports["multiplier_0_drain_E"], drain_3_via.ports["bottom_met_W"])
     top_level << c_route(pdk, source_2_via.ports["top_met_N"], drain_1_via.ports["top_met_N"], extension=0.5*evaluate_bbox(fet_1)[1], width1=0.32, width2=0.32, cwidth=0.32, e1glayer="met3", e2glayer="met3", cglayer="met2")
     top_level << c_route(pdk, source_4_via.ports["top_met_N"], drain_3_via.ports["top_met_N"], extension=0.5*evaluate_bbox(fet_1)[1], width1=0.32, width2=0.32, cwidth=0.32, e1glayer="met3", e2glayer="met3", cglayer="met2")
+    # Bridge met2 notches at via pads: routing bars can be taller than via pads,
+    # creating sub-min-spacing notches at the edges. Extend via met2 to match.
+    if pdk.name in ('sg13g2', 'ihp130'):
+        from gdstk import rectangle as prim_rect
+        met2_layer = pdk.get_glayer("met2")
+        all_vias = [source_2_via, drain_1_via, source_4_via, drain_3_via,
+                    gate_1_via, gate_2_via, gate_3_via, gate_4_via]
+        for vref in all_vias:
+            # Extend met2 pad to 0.32um height (matches c_route widths)
+            h = 0.32
+            top_level.add_polygon(prim_rect(
+                (vref.xmin, vref.center[1] - h/2),
+                (vref.xmax, vref.center[1] + h/2),
+                *met2_layer
+            ))
     top_level << c_route(pdk, bias_fvf_ref.ports["A_multiplier_0_gate_E"], gate_4_via.ports["bottom_met_E"], width1=0.32, width2=0.32, cwidth=0.32) 
 
  
@@ -170,11 +185,16 @@ def  low_voltage_cmirror(
     top_level << straight_route(pdk, fet_3_ref.ports["multiplier_0_gate_E"], gate_3_via.ports["bottom_met_W"])
     top_level << straight_route(pdk, fet_4_ref.ports["multiplier_0_gate_E"], gate_4_via.ports["bottom_met_W"])
 
-    top_level << c_route(pdk, gate_1_via.ports["top_met_S"], gate_3_via.ports["top_met_S"], extension=(1.2*width[0]+0.6), cglayer='met2')
-    top_level << c_route(pdk, gate_2_via.ports["top_met_S"], gate_4_via.ports["top_met_S"], extension=(1.2*width[0]-0.6), cglayer='met2')
+    # Default cglayer (met4) avoids met2 congestion for tight-rule PDKs
+    gate_cross_cglayer = None if pdk.name in ('sg13g2', 'ihp130') else 'met2'
+    top_level << c_route(pdk, gate_1_via.ports["top_met_S"], gate_3_via.ports["top_met_S"], extension=(1.2*width[0]+0.6), cglayer=gate_cross_cglayer)
+    top_level << c_route(pdk, gate_2_via.ports["top_met_S"], gate_4_via.ports["top_met_S"], extension=(1.2*width[0]-0.6), cglayer=gate_cross_cglayer)
     
-    top_level << straight_route(pdk, fet_1_ref.ports["multiplier_0_source_W"], fet_1_ref.ports["tie_W_top_met_W"], glayer1='met1', width=0.2)
-    top_level << straight_route(pdk, fet_3_ref.ports["multiplier_0_source_W"], fet_3_ref.ports["tie_W_top_met_W"], glayer1='met1', width=0.2)
+    # Route source-to-tie on the source port's own metal to avoid duplicate via1
+    for fref in [fet_1_ref, fet_3_ref]:
+        src_p = fref.ports["multiplier_0_source_W"]
+        tie_p = fref.ports["tie_W_top_met_W"]
+        top_level << straight_route(pdk, src_p, tie_p, glayer1=pdk.layer_to_glayer(src_p.layer), width=0.2)
     
 
     top_level.add_ports(bias_fvf_ref.get_ports_list(), prefix="M_1_")
@@ -187,7 +207,8 @@ def  low_voltage_cmirror(
     component = component_snap_to_grid(rename_ports_by_orientation(top_level))
     netlist_obj = low_voltage_cmirr_netlist(bias_fvf, cascode_fvf, fet_1_ref, fet_2_ref, fet_3_ref, fet_4_ref)
     component.info['netlist'] = netlist_obj.generate_netlist()
-    
+    component.info['netlist_obj'] = netlist_obj
+
     return component
 
 if __name__=="__main__":
