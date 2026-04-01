@@ -388,6 +388,7 @@ class MappedPDK(Pdk):
                 "-rd", "report=" + str(report_path),
                 "-rd", 'tables=main',
                 "-rd", "run_mode=deep",
+                "-rd", "no_pin=true",
             ]
         elif version_tuple <= (0, 29):
             drc_args = [

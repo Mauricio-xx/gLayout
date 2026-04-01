@@ -222,7 +222,12 @@ def  flipped_voltage_follower(
     top_level << c_route(pdk, drain_1_via.ports["top_met_S"], gate_2_via.ports["top_met_S"], extension=1.2*max(width[0],width[1]), cglayer="met2")
     top_level << straight_route(pdk, fet_2_ref.ports["multiplier_0_gate_E"], gate_2_via.ports["bottom_met_W"])
     try:
-        top_level << straight_route(pdk, fet_2_ref.ports["multiplier_0_source_W"], fet_2_ref.ports["tie_W_top_met_W"], glayer1=tie_layers2[1], width=0.2*sd_rmult, fullbottom=True)
+        src_port = fet_2_ref.ports["multiplier_0_source_W"]
+        tie_port = fet_2_ref.ports["tie_W_top_met_W"]
+        # Route on the source port's metal to avoid creating a duplicate via1
+        # at the source (FET already has met1-met2 via there from internal routing)
+        route_glayer = pdk.layer_to_glayer(src_port.layer)
+        top_level << straight_route(pdk, src_port, tie_port, glayer1=route_glayer, width=0.2*sd_rmult, fullbottom=True)
     except:
         pass
     #Renaming Ports
