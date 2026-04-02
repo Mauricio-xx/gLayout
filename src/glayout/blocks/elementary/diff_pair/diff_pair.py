@@ -60,6 +60,11 @@ def add_df_labels(df_in: Component,
 	vdd2label.add_label(text="VDD2",layer=pdk.get_glayer("met2_label"))
 	move_info.append((vdd2label,df_in.ports["tr_multiplier_0_drain_N"],None))
     
+    # VB
+	vblabel = rectangle(layer=pdk.get_glayer("met1_pin"),size=(0.5,0.5),centered=True).copy()
+	vblabel.add_label(text="B",layer=pdk.get_glayer("met1_label"))
+	move_info.append((vblabel,df_in.ports["tap_N_top_met_S"], None))
+
     # VP
 	vplabel = rectangle(layer=pdk.get_glayer("met2_pin"),size=(0.27,0.27),centered=True).copy()
 	vplabel.add_label(text="VP",layer=pdk.get_glayer("met2_label"))
@@ -78,28 +83,32 @@ def add_df_labels(df_in: Component,
 	return df_in.flatten() 
 
 def diff_pair_netlist(fetL: Component, fetR: Component) -> Netlist:
-	# Layout places 4 FETs in ABBA common-centroid: TL=A, TR=B, BL=B, BR=A.
-	# Bulk is internal (substrate connection), not a top-level port.
-	diff_pair_netlist = Netlist(circuit_name='DIFF_PAIR', nodes=['VP', 'VN', 'VDD1', 'VDD2', 'VTAIL'])
-	# A pair (fetL): TL + BR
+	diff_pair_netlist = Netlist(circuit_name='DIFF_PAIR', nodes=['VP', 'VN', 'VDD1', 'VDD2', 'VTAIL', 'B'])
 	diff_pair_netlist.connect_netlist(
 		fetL.info['netlist'],
-		[('D', 'VDD1'), ('G', 'VP'), ('S', 'VTAIL'), ('B', 'VSUB')]
-	)
-	diff_pair_netlist.connect_netlist(
-		fetL.info['netlist'],
-		[('D', 'VDD1'), ('G', 'VP'), ('S', 'VTAIL'), ('B', 'VSUB')]
-	)
-	# B pair (fetR): TR + BL
-	diff_pair_netlist.connect_netlist(
-		fetR.info['netlist'],
-		[('D', 'VDD2'), ('G', 'VN'), ('S', 'VTAIL'), ('B', 'VSUB')]
+		[('D', 'VDD1'), ('G', 'VP'), ('S', 'VTAIL'), ('B', 'B')]
 	)
 	diff_pair_netlist.connect_netlist(
 		fetR.info['netlist'],
-		[('D', 'VDD2'), ('G', 'VN'), ('S', 'VTAIL'), ('B', 'VSUB')]
+		[('D', 'VDD2'), ('G', 'VN'), ('S', 'VTAIL'), ('B', 'B')]
 	)
 	return diff_pair_netlist
+
+def _diff_pair_netlist_sg13g2(fetL: Component, fetR: Component) -> Netlist:
+	"""SG13G2-specific: 4 instances for ABBA common-centroid, bulk as internal net.
+	KLayout flat extraction merges parallel devices and treats bulk as internal $N."""
+	netlist = Netlist(circuit_name='DIFF_PAIR', nodes=['VP', 'VN', 'VDD1', 'VDD2', 'VTAIL', 'B'])
+	for _ in range(2):  # TL + BR
+		netlist.connect_netlist(
+			fetL.info['netlist'],
+			[('D', 'VDD1'), ('G', 'VP'), ('S', 'VTAIL'), ('B', 'B')]
+		)
+	for _ in range(2):  # TR + BL
+		netlist.connect_netlist(
+			fetR.info['netlist'],
+			[('D', 'VDD2'), ('G', 'VN'), ('S', 'VTAIL'), ('B', 'B')]
+		)
+	return netlist
 
 @cell
 def diff_pair(
@@ -146,8 +155,9 @@ def diff_pair(
 	viam2m3 = via_stack(pdk,"met2","met3",centered=True)
 	metal_min_dim = max(pdk.get_grule("met2")["min_width"],pdk.get_grule("met3")["min_width"])
 	metal_space = max(pdk.get_grule("met2")["min_separation"],pdk.get_grule("met3")["min_separation"],metal_min_dim)
-	# Round metal_space to 2xgrid to prevent sub-grid misalignments in drain routing
-	metal_space = float(pdk.snap_to_2xgrid(metal_space + pdk.grid_size))
+	if pdk.name in ('sg13g2', 'ihp130'):
+		# Round metal_space to 2xgrid to prevent sub-grid misalignments in drain routing
+		metal_space = float(pdk.snap_to_2xgrid(metal_space + pdk.grid_size))
 	gate_route_os = evaluate_bbox(viam2m3)[0] - fetL.ports["multiplier_0_gate_W"].width + metal_space
 	min_spacing_y = metal_space + 2*gate_route_os
 	min_spacing_y = min_spacing_y - 2*abs(fetL.ports["well_S"].center[1] - fetL.ports["multiplier_0_gate_S"].center[1])
@@ -202,15 +212,19 @@ def diff_pair(
 	drain_br_viatm = diffpair << viam2m3
 	drain_bl_viatm = diffpair << viam2m3
 	drain_br_viatm.move(a_botr.ports["multiplier_0_drain_N"].center).movey(viam2m3.ymin)
-	drain_bl_viatm.move(b_botl.ports["multiplier_0_drain_N"].center).movey(viam2m3.ymin)
+	if pdk.name in ('sg13g2', 'ihp130'):
+		# SG13G2: position drain_bl_viatm symmetrically to align with floating port
+		drain_bl_viatm.move(b_botl.ports["multiplier_0_drain_N"].center).movey(viam2m3.ymin)
+	else:
+		drain_bl_viatm.move(b_botl.ports["multiplier_0_drain_N"].center).movey(-1.5 * evaluate_bbox(viam2m3)[1] - metal_space)
 	# create route to drain via
 	width_drain_route = b_topr.ports["multiplier_0_drain_E"].width
 	dextension = source_routeE.xmax - b_topr.ports["multiplier_0_drain_E"].center[0] + metal_space
 	bottom_extension = viam2m3.ymax + width_drain_route/2 + 2*metal_space
-	# Move viatm vias down to align met2 pads with floating port positions.
-	# R side floats further down (by metal_space + width_drain_route) to leave room for crossing c_routes.
 	drain_br_viatm.movey(0-bottom_extension - metal_space - width_drain_route/2 - viam2m3.ymax)
-	drain_bl_viatm.movey(0-bottom_extension + width_drain_route/2 - viam2m3.ymax)
+	if pdk.name in ('sg13g2', 'ihp130'):
+		# Align L-side viatm with floating port (symmetric positioning)
+		drain_bl_viatm.movey(0-bottom_extension + width_drain_route/2 - viam2m3.ymax)
 	diffpair << route_quad(drain_br_viatm.ports["top_met_N"], drain_br_via.ports["top_met_S"], layer=pdk.get_glayer("met3"))
 	diffpair << route_quad(drain_bl_viatm.ports["top_met_N"], drain_bl_via.ports["top_met_S"], layer=pdk.get_glayer("met3"))
 	floating_port_drain_bottom_L = set_port_orientation(movey(drain_bl_via.ports["bottom_met_W"],0-bottom_extension), get_orientation("E"))
@@ -249,7 +263,10 @@ def diff_pair(
 
 	component = component_snap_to_grid(rename_ports_by_orientation(diffpair))
 
-	component.info['netlist'] = diff_pair_netlist(fetL, fetR)
+	if pdk.name in ('sg13g2', 'ihp130'):
+		component.info['netlist'] = _diff_pair_netlist_sg13g2(fetL, fetR)
+	else:
+		component.info['netlist'] = diff_pair_netlist(fetL, fetR)
 	return component
 
 

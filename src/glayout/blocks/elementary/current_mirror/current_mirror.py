@@ -88,7 +88,7 @@ XB VCOPY VREF VSS VB {model} l={{l}} w={{w}} m={{m}}"""
  
     return Netlist(
         circuit_name='CMIRROR',
-        nodes=['VREF', 'VCOPY', 'VSS'],  # VB is internal (substrate)
+        nodes=['VREF', 'VCOPY', 'VSS', 'VB'],
         source_netlist=source_netlist,
         instance_format=instance_format,
         parameters={
@@ -205,12 +205,18 @@ def current_mirror(
     top_level.add_ports(source_short.get_ports_list(), prefix='purposegndports')
     
     
+    # SG13G2 KLayout LVS needs total W = w * fingers * numcols in the netlist.
+    # Other PDKs (sky130/gf180) use netgen which handles m separately.
+    if pdk.name in ('sg13g2', 'ihp130'):
+        netlist_fingers = kwargs.get('fingers', 1)
+    else:
+        netlist_fingers = 1
     top_level.info['netlist'] = current_mirror_netlist(
         pdk,
         width=kwargs.get('width', 3), length=kwargs.get('length', 0.15), multipliers=numcols, with_dummy=with_dummy,
         n_or_p_fet=device,
         subckt_only=True,
-        fingers=kwargs.get('fingers', 1)
+        fingers=netlist_fingers
     )
  
     return top_level

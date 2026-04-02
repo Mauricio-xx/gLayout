@@ -1222,8 +1222,11 @@ exit
                 param_str += ' ' + ' '.join(other_params)
             flat_body.append(f"M{i} {net_str} {model} {param_str}")
 
-        # Build the flat netlist
-        port_str = ' '.join(top_def['ports'])
+        # Build the flat netlist.
+        # Strip bulk/substrate ports: KLayout extracts them as internal $N nets.
+        bulk_names = {'B', 'VB', 'VSUB', 'VBULK'}
+        filtered_ports = [p for p in top_def['ports'] if p not in bulk_names]
+        port_str = ' '.join(filtered_ports)
         out_lines = [f".subckt {top_name} {port_str}"]
         out_lines.extend(flat_body)
         out_lines.append(f".ends {top_name}")
