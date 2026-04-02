@@ -61,19 +61,20 @@ def add_cm_labels(cm_in: Component,
     return cm_in.flatten() 
 
 def current_mirror_netlist(
-    pdk: MappedPDK, 
+    pdk: MappedPDK,
     width: float,
     length: float,
-    multipliers: int, 
+    multipliers: int,
     with_dummy: bool = True,
     n_or_p_fet: Optional[str] = 'nfet',
-    subckt_only: Optional[bool] = False
+    subckt_only: Optional[bool] = False,
+    fingers: int = 1
 ) -> Netlist:
     if length is None:
         length = pdk.get_grule('poly')['min_width']
     if width is None:
-        width = 3 
-    mtop = multipliers if subckt_only else 1
+        width = 3
+    mtop = (multipliers * fingers) if subckt_only else 1
     model = pdk.models[n_or_p_fet]
     
     source_netlist = """.subckt {circuit_name} {nodes} """ + f'l={length} w={width} m={mtop} ' + """
@@ -87,7 +88,7 @@ XB VCOPY VREF VSS VB {model} l={{l}} w={{w}} m={{m}}"""
  
     return Netlist(
         circuit_name='CMIRROR',
-        nodes=['VREF', 'VCOPY', 'VSS', 'VB'], 
+        nodes=['VREF', 'VCOPY', 'VSS'],  # VB is internal (substrate)
         source_netlist=source_netlist,
         instance_format=instance_format,
         parameters={
@@ -205,10 +206,11 @@ def current_mirror(
     
     
     top_level.info['netlist'] = current_mirror_netlist(
-        pdk, 
+        pdk,
         width=kwargs.get('width', 3), length=kwargs.get('length', 0.15), multipliers=numcols, with_dummy=with_dummy,
         n_or_p_fet=device,
-        subckt_only=True
+        subckt_only=True,
+        fingers=kwargs.get('fingers', 1)
     )
  
     return top_level

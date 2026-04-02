@@ -1037,12 +1037,12 @@ exit
         top_def = subckts[top_subckt_name]
 
         # Inline subcircuit instances recursively
+        global_counter = [0]  # shared across all recursion depths
         def inline_instances(body_lines, depth=0):
             """Expand X-instances into flat M-instances."""
             if depth > 10:
                 return body_lines
             result = []
-            inst_counter = [0]
             for line in body_lines:
                 if not line.startswith('X'):
                     result.append(line)
@@ -1069,25 +1069,41 @@ exit
 
                 if subckt_ref not in subckts:
                     # Leaf device (e.g., sg13_lv_nmos) -- convert X to M
-                    m_name = f"M{inst_counter[0]}"
-                    inst_counter[0] += 1
-                    # Round W/L params to match KLayout extraction precision
-                    # KLayout extracts W/L in um with 2 decimal places
+                    m_name = f"M{global_counter[0]}"
+                    global_counter[0] += 1
+                    # Round W/L params to match KLayout extraction precision.
+                    # KLayout extracts total W (W * m), so multiply w by m
+                    # and drop the m parameter.
+                    import math
+                    m_value = 1
+                    for pt in param_tokens:
+                        if '=' in pt:
+                            k, v = pt.split('=', 1)
+                            if k.lower() == 'm':
+                                try:
+                                    m_value = int(float(v))
+                                except ValueError:
+                                    pass
                     rounded_params = []
                     for pt in param_tokens:
                         if '=' in pt:
                             k, v = pt.split('=', 1)
-                            if k.lower() in ('l', 'w'):
+                            if k.lower() == 'w':
                                 try:
-                                    import math
-                                    # Round to 10nm grid (same as KLayout extraction)
-                                    val_nm = float(v) * 1000  # um to nm
-                                    val_rounded = math.ceil(val_nm / 10) * 10 / 1000  # ceil to 10nm, back to um
+                                    val_nm = float(v) * 1000 * m_value  # um to nm, multiply by m
+                                    val_rounded = math.ceil(val_nm / 10) * 10 / 1000
+                                    rounded_params.append(f"{k}={val_rounded:.2f}u")
+                                except ValueError:
+                                    rounded_params.append(pt)
+                            elif k.lower() == 'l':
+                                try:
+                                    val_nm = float(v) * 1000
+                                    val_rounded = math.ceil(val_nm / 10) * 10 / 1000
                                     rounded_params.append(f"{k}={val_rounded:.2f}u")
                                 except ValueError:
                                     rounded_params.append(pt)
                             elif k.lower() == 'm':
-                                continue  # drop m= (KLayout extracts total W)
+                                continue  # absorbed into W
                             else:
                                 rounded_params.append(pt)
                         else:
@@ -1141,7 +1157,70 @@ exit
                     result.extend(inline_instances(mapped_body, depth + 1))
             return result
 
-        flat_body = inline_instances(top_def['body'])
+        # Resolve {param} placeholders in top-level body using default params.
+        # Needed for single-level circuits (e.g. current mirror) where the top
+        # subcircuit body directly uses {l}, {w}, {m} from its header defaults.
+        import re as _re2
+        top_params = {}
+        if top_def['params']:
+            for pt in top_def['params'].split():
+                if '=' in pt:
+                    k, v = pt.split('=', 1)
+                    top_params[k] = v
+        resolved_body = []
+        for line in top_def['body']:
+            resolved = line
+            for pk, pv in top_params.items():
+                resolved = resolved.replace('{' + pk + '}', pv)
+            resolved_body.append(resolved)
+
+        flat_body = inline_instances(resolved_body)
+
+        # Merge parallel devices: identical (nets, model, L) → sum W
+        import re as _re
+        merged = {}  # key=(nets_tuple, model, l_val) → total_w
+        non_device = []
+        for line in flat_body:
+            if not line.startswith('M'):
+                non_device.append(line)
+                continue
+            parts = line.split()
+            # Parse: Mname net1 net2 net3 net4 model param1 param2 ...
+            name = parts[0]
+            nets = tuple(parts[1:5])
+            model = parts[5] if len(parts) > 5 else ''
+            params = parts[6:] if len(parts) > 6 else []
+            l_val = w_val = ''
+            other_params = []
+            for p in params:
+                if p.startswith('l=') or p.startswith('L='):
+                    l_val = p
+                elif p.startswith('w=') or p.startswith('W='):
+                    w_val = p
+                else:
+                    other_params.append(p)
+            key = (nets, model, l_val)
+            # Parse w value
+            w_num = 0.0
+            if w_val:
+                w_str = w_val.split('=')[1].rstrip('uU')
+                try:
+                    w_num = float(w_str)
+                except ValueError:
+                    pass
+            if key in merged:
+                merged[key] = (merged[key][0] + w_num, other_params)
+            else:
+                merged[key] = (w_num, other_params)
+
+        # Rebuild flat body with merged devices
+        flat_body = list(non_device)
+        for i, ((nets, model, l_val), (total_w, other_params)) in enumerate(merged.items()):
+            net_str = ' '.join(nets)
+            param_str = f"{l_val} w={total_w:.2f}u"
+            if other_params:
+                param_str += ' ' + ' '.join(other_params)
+            flat_body.append(f"M{i} {net_str} {model} {param_str}")
 
         # Build the flat netlist
         port_str = ' '.join(top_def['ports'])

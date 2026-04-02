@@ -60,11 +60,6 @@ def add_df_labels(df_in: Component,
 	vdd2label.add_label(text="VDD2",layer=pdk.get_glayer("met2_label"))
 	move_info.append((vdd2label,df_in.ports["tr_multiplier_0_drain_N"],None))
     
-    # VB
-	vblabel = rectangle(layer=pdk.get_glayer("met1_pin"),size=(0.5,0.5),centered=True).copy()
-	vblabel.add_label(text="B",layer=pdk.get_glayer("met1_label"))
-	move_info.append((vblabel,df_in.ports["tap_N_top_met_S"], None))
-    
     # VP
 	vplabel = rectangle(layer=pdk.get_glayer("met2_pin"),size=(0.27,0.27),centered=True).copy()
 	vplabel.add_label(text="VP",layer=pdk.get_glayer("met2_label"))
@@ -83,14 +78,26 @@ def add_df_labels(df_in: Component,
 	return df_in.flatten() 
 
 def diff_pair_netlist(fetL: Component, fetR: Component) -> Netlist:
-	diff_pair_netlist = Netlist(circuit_name='DIFF_PAIR', nodes=['VP', 'VN', 'VDD1', 'VDD2', 'VTAIL', 'B'])
+	# Layout places 4 FETs in ABBA common-centroid: TL=A, TR=B, BL=B, BR=A.
+	# Bulk is internal (substrate connection), not a top-level port.
+	diff_pair_netlist = Netlist(circuit_name='DIFF_PAIR', nodes=['VP', 'VN', 'VDD1', 'VDD2', 'VTAIL'])
+	# A pair (fetL): TL + BR
 	diff_pair_netlist.connect_netlist(
 		fetL.info['netlist'],
-		[('D', 'VDD1'), ('G', 'VP'), ('S', 'VTAIL'), ('B', 'B')]
+		[('D', 'VDD1'), ('G', 'VP'), ('S', 'VTAIL'), ('B', 'VSUB')]
+	)
+	diff_pair_netlist.connect_netlist(
+		fetL.info['netlist'],
+		[('D', 'VDD1'), ('G', 'VP'), ('S', 'VTAIL'), ('B', 'VSUB')]
+	)
+	# B pair (fetR): TR + BL
+	diff_pair_netlist.connect_netlist(
+		fetR.info['netlist'],
+		[('D', 'VDD2'), ('G', 'VN'), ('S', 'VTAIL'), ('B', 'VSUB')]
 	)
 	diff_pair_netlist.connect_netlist(
 		fetR.info['netlist'],
-		[('D', 'VDD2'), ('G', 'VN'), ('S', 'VTAIL'), ('B', 'B')]
+		[('D', 'VDD2'), ('G', 'VN'), ('S', 'VTAIL'), ('B', 'VSUB')]
 	)
 	return diff_pair_netlist
 
@@ -181,13 +188,11 @@ def diff_pair(
 	diffpair << route_quad(a_topl.ports["multiplier_0_source_E"], b_topr.ports["multiplier_0_source_W"], layer=pdk.get_glayer("met2"))
 	diffpair << route_quad(b_botl.ports["multiplier_0_source_E"], a_botr.ports["multiplier_0_source_W"], layer=pdk.get_glayer("met2"))
 	sextension = b_topr.ports["well_E"].center[0] - b_topr.ports["multiplier_0_source_E"].center[0]
-	# For tight-rule PDKs: push source via stacks far from drain met3 area,
-	# and route on met4 to keep met3 free for drain route_quad
 	if pdk.name in ('sg13g2', 'ihp130'):
+		# Extra extension to push via_stacks well outside FET area
 		sextension += 2 * metal_space + evaluate_bbox(viam2m3)[0]
-	src_cglayer = "met4" if pdk.name in ('sg13g2', 'ihp130') else None
-	source_routeE = diffpair << c_route(pdk, b_topr.ports["multiplier_0_source_E"], a_botr.ports["multiplier_0_source_E"],extension=sextension, viaoffset=False, cglayer=src_cglayer)
-	source_routeW = diffpair << c_route(pdk, a_topl.ports["multiplier_0_source_W"], b_botl.ports["multiplier_0_source_W"],extension=sextension, viaoffset=False, cglayer=src_cglayer)
+	source_routeE = diffpair << c_route(pdk, b_topr.ports["multiplier_0_source_E"], a_botr.ports["multiplier_0_source_E"],extension=sextension, viaoffset=False)
+	source_routeW = diffpair << c_route(pdk, a_topl.ports["multiplier_0_source_W"], b_botl.ports["multiplier_0_source_W"],extension=sextension, viaoffset=False)
 	# route drains
 	# place via at the drain
 	drain_br_via = diffpair << viam2m3
@@ -197,35 +202,26 @@ def diff_pair(
 	drain_br_viatm = diffpair << viam2m3
 	drain_bl_viatm = diffpair << viam2m3
 	drain_br_viatm.move(a_botr.ports["multiplier_0_drain_N"].center).movey(viam2m3.ymin)
-	drain_bl_viatm.move(b_botl.ports["multiplier_0_drain_N"].center).movey(-1.5 * evaluate_bbox(viam2m3)[1] - metal_space)
+	drain_bl_viatm.move(b_botl.ports["multiplier_0_drain_N"].center).movey(viam2m3.ymin)
 	# create route to drain via
 	width_drain_route = b_topr.ports["multiplier_0_drain_E"].width
 	dextension = source_routeE.xmax - b_topr.ports["multiplier_0_drain_E"].center[0] + metal_space
 	bottom_extension = viam2m3.ymax + width_drain_route/2 + 2*metal_space
-	# For tight-rule PDKs: push floating ports further from drain vias so
-	# c_route via stacks' intermediate met3 pads don't touch route_quad met3
-	if pdk.name in ('sg13g2', 'ihp130'):
-		bottom_extension += 4 * metal_space
+	# Move viatm vias down to align met2 pads with floating port positions.
+	# R side floats further down (by metal_space + width_drain_route) to leave room for crossing c_routes.
 	drain_br_viatm.movey(0-bottom_extension - metal_space - width_drain_route/2 - viam2m3.ymax)
+	drain_bl_viatm.movey(0-bottom_extension + width_drain_route/2 - viam2m3.ymax)
 	diffpair << route_quad(drain_br_viatm.ports["top_met_N"], drain_br_via.ports["top_met_S"], layer=pdk.get_glayer("met3"))
 	diffpair << route_quad(drain_bl_viatm.ports["top_met_N"], drain_bl_via.ports["top_met_S"], layer=pdk.get_glayer("met3"))
 	floating_port_drain_bottom_L = set_port_orientation(movey(drain_bl_via.ports["bottom_met_W"],0-bottom_extension), get_orientation("E"))
 	floating_port_drain_bottom_R = set_port_orientation(movey(drain_br_via.ports["bottom_met_E"],0-bottom_extension - metal_space - width_drain_route), get_orientation("W"))
-	# Drain cross-routes CROSS each other (BL→TR and BR→TL). The c_route met2
-	# extensions from both routes overlap at the crossing point, shorting VDD1/VDD2.
-	# Fix: route each cross-route on a different metal for BOTH extensions and connection.
-	if pdk.name in ('sg13g2', 'ihp130'):
-		drain_routeTR_BL = diffpair << c_route(pdk, floating_port_drain_bottom_L, b_topr.ports["multiplier_0_drain_E"],extension=dextension, width1=width_drain_route,width2=width_drain_route, e1glayer="met4", e2glayer="met4", cglayer="met5")
-		drain_routeTL_BR = diffpair << c_route(pdk, floating_port_drain_bottom_R, a_topl.ports["multiplier_0_drain_W"],extension=dextension, width1=width_drain_route,width2=width_drain_route, e1glayer="met5", e2glayer="met5", cglayer="met4")
-	else:
-		drain_routeTR_BL = diffpair << c_route(pdk, floating_port_drain_bottom_L, b_topr.ports["multiplier_0_drain_E"],extension=dextension, width1=width_drain_route,width2=width_drain_route)
-		drain_routeTL_BR = diffpair << c_route(pdk, floating_port_drain_bottom_R, a_topl.ports["multiplier_0_drain_W"],extension=dextension, width1=width_drain_route,width2=width_drain_route)
+	drain_routeTR_BL = diffpair << c_route(pdk, floating_port_drain_bottom_L, b_topr.ports["multiplier_0_drain_E"],extension=dextension, width1=width_drain_route,width2=width_drain_route)
+	drain_routeTL_BR = diffpair << c_route(pdk, floating_port_drain_bottom_R, a_topl.ports["multiplier_0_drain_W"],extension=dextension, width1=width_drain_route,width2=width_drain_route)
 	# cross gate route top with c_route. bar_minus ABOVE bar_plus
 	get_left_extension = lambda bar, a_topl=a_topl, diffpair=diffpair, pdk=pdk : (abs(diffpair.xmin-min(a_topl.ports["multiplier_0_gate_W"].center[0],bar.ports["e1"].center[0])) + pdk.get_grule("met2")["min_separation"])
 	get_right_extension = lambda bar, b_topr=b_topr, diffpair=diffpair, pdk=pdk : (abs(diffpair.xmax-max(b_topr.ports["multiplier_0_gate_E"].center[0],bar.ports["e3"].center[0])) + pdk.get_grule("met2")["min_separation"])
 	# lay bar plus and PLUSgate_routeW
-	# For tight-rule PDKs, route gates on met4 to avoid met3 congestion with drain routing
-	gate_cglayer = "met4" if pdk.name in ('sg13g2', 'ihp130') else None
+	gate_cglayer = None  # default: met3 (one above met2)
 	bar_comp = rectangle(centered=True,size=(abs(b_topr.xmax-a_topl.xmin), b_topr.ports["multiplier_0_gate_E"].width),layer=pdk.get_glayer("met2"))
 	bar_plus = (diffpair << bar_comp).movey(diffpair.ymax + bar_comp.ymax + pdk.get_grule("met2")["min_separation"])
 	PLUSgate_routeW = diffpair << c_route(pdk, a_topl.ports["multiplier_0_gate_W"], bar_plus.ports["e1"], extension=get_left_extension(bar_plus), cglayer=gate_cglayer)
