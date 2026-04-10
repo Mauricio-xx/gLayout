@@ -210,6 +210,9 @@ def opamp_twostage(
         raise ValueError("number of antenna diodes should be at least 2 (or 0 to specify no diodes)")
     if half_common_source_bias[3] < 2:
         raise ValueError("half_common_source_bias num multiplier must be >= 2")
+    # SG13G2: disable antenna diodes (M1.b/M2.e violations within diode cells)
+    if pdk.name in ('sg13g2', 'ihp130'):
+        with_antenna_diode_on_diffinputs = 0
     opamp_top, halfmultn_drain_routeref, halfmultn_gate_routeref, _cref = diff_pair_stackedcmirror(pdk, half_diffpair_params, diffpair_bias, half_common_source_bias, rmult, with_antenna_diode_on_diffinputs)
 
     opamp_top.info['netlist'].circuit_name = "INPUT_STAGE"

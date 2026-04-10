@@ -1039,7 +1039,7 @@ exit
         # Inline subcircuit instances recursively
         global_counter = [0]  # shared across all recursion depths
         def inline_instances(body_lines, depth=0):
-            """Expand X-instances into flat M-instances."""
+            """Expand X-instances into flat M/C-instances."""
             if depth > 10:
                 return body_lines
             result = []
@@ -1068,54 +1068,75 @@ exit
                     continue
 
                 if subckt_ref not in subckts:
-                    # Leaf device (e.g., sg13_lv_nmos) -- convert X to M
-                    m_name = f"M{global_counter[0]}"
-                    global_counter[0] += 1
-                    # Round W/L params to match KLayout extraction precision.
-                    # KLayout extracts total W (W * m), so multiply w by m
-                    # and drop the m parameter.
+                    # Leaf device -- convert X to M (MOSFET) or C (capacitor)
                     import math
-                    m_value = 1
-                    for pt in param_tokens:
-                        if '=' in pt:
-                            k, v = pt.split('=', 1)
-                            if k.lower() == 'm':
-                                try:
-                                    m_value = int(float(v))
-                                except ValueError:
-                                    pass
-                    rounded_params = []
-                    for pt in param_tokens:
-                        if '=' in pt:
-                            k, v = pt.split('=', 1)
-                            if k.lower() == 'w':
-                                try:
-                                    val_nm = float(v) * 1000 * m_value  # um to nm, multiply by m
-                                    val_rounded = math.ceil(val_nm / 10) * 10 / 1000
-                                    rounded_params.append(f"{k}={val_rounded:.2f}u")
-                                except ValueError:
+                    is_cap = 'cap' in subckt_ref.lower() or 'cmim' in subckt_ref.lower()
+
+                    if is_cap:
+                        # Capacitor: C-element with 2 terminals, no m multiplication
+                        rounded_params = []
+                        for pt in param_tokens:
+                            if '=' in pt:
+                                k, v = pt.split('=', 1)
+                                if k.lower() in ('l', 'w'):
+                                    try:
+                                        val = float(v)
+                                        rounded_params.append(f"{k}={val:.2f}u")
+                                    except ValueError:
+                                        rounded_params.append(pt)
+                                elif k.lower() == 'm':
+                                    continue
+                                else:
                                     rounded_params.append(pt)
-                            elif k.lower() == 'l':
-                                try:
-                                    val_nm = float(v) * 1000
-                                    val_rounded = math.ceil(val_nm / 10) * 10 / 1000
-                                    rounded_params.append(f"{k}={val_rounded:.2f}u")
-                                except ValueError:
+                        c_line = f"C{global_counter[0]} {' '.join(actual_nets)} {subckt_ref}"
+                        if rounded_params:
+                            c_line += ' ' + ' '.join(rounded_params)
+                        global_counter[0] += 1
+                        result.append(c_line)
+                    else:
+                        # MOSFET: M-element with 4 terminals
+                        m_value = 1
+                        for pt in param_tokens:
+                            if '=' in pt:
+                                k, v = pt.split('=', 1)
+                                if k.lower() == 'm':
+                                    try:
+                                        m_value = int(float(v))
+                                    except ValueError:
+                                        pass
+                        rounded_params = []
+                        for pt in param_tokens:
+                            if '=' in pt:
+                                k, v = pt.split('=', 1)
+                                if k.lower() == 'w':
+                                    try:
+                                        val_nm = float(v) * 1000 * m_value
+                                        val_rounded = math.ceil(val_nm / 10) * 10 / 1000
+                                        rounded_params.append(f"{k}={val_rounded:.2f}u")
+                                    except ValueError:
+                                        rounded_params.append(pt)
+                                elif k.lower() == 'l':
+                                    try:
+                                        val_nm = float(v) * 1000
+                                        val_rounded = math.ceil(val_nm / 10) * 10 / 1000
+                                        rounded_params.append(f"{k}={val_rounded:.2f}u")
+                                    except ValueError:
+                                        rounded_params.append(pt)
+                                elif k.lower() == 'm':
+                                    continue  # absorbed into W
+                                else:
                                     rounded_params.append(pt)
-                            elif k.lower() == 'm':
-                                continue  # absorbed into W
                             else:
                                 rounded_params.append(pt)
-                        else:
-                            rounded_params.append(pt)
-                    m_line = f"{m_name} {' '.join(actual_nets)} {subckt_ref}"
-                    if rounded_params:
-                        m_line += ' ' + ' '.join(rounded_params)
-                    # Skip dummy devices (all terminals = same net)
-                    unique_nets = set(actual_nets)
-                    if len(unique_nets) <= 1:
-                        continue
-                    result.append(m_line)
+                        m_line = f"M{global_counter[0]} {' '.join(actual_nets)} {subckt_ref}"
+                        if rounded_params:
+                            m_line += ' ' + ' '.join(rounded_params)
+                        global_counter[0] += 1
+                        # Skip dummy devices (all terminals = same net)
+                        unique_nets = set(actual_nets)
+                        if len(unique_nets) <= 1:
+                            continue
+                        result.append(m_line)
                 else:
                     # Inline the subcircuit
                     sub_def = subckts[subckt_ref]
@@ -1125,9 +1146,30 @@ exit
                     for i, port in enumerate(sub_ports):
                         if i < len(actual_nets):
                             net_map[port] = actual_nets[i]
+
+                    # Identify and rename internal wires to avoid name
+                    # collisions across hierarchy levels
+                    internal_wires = set()
+                    for sub_line in sub_def['body']:
+                        sub_parts = sub_line.split()
+                        if not sub_parts:
+                            continue
+                        sub_net_toks = []
+                        for tok in sub_parts[1:]:
+                            if '=' in tok:
+                                break
+                            sub_net_toks.append(tok)
+                        if sub_line.startswith('X') and sub_net_toks:
+                            for nt in sub_net_toks[:-1]:
+                                if nt not in set(sub_ports):
+                                    internal_wires.add(nt)
+                    inst_id = global_counter[0]
+                    global_counter[0] += 1
+                    for wire in internal_wires:
+                        if wire not in net_map:
+                            net_map[wire] = f"n{inst_id}_{wire}"
+
                     # Build param value mapping from instance params
-                    # Instance: X0 ... NMOS l=2.366 w=6.606 m=2
-                    # Subckt body: XMAIN D G S B sg13_lv_nmos l={l} w={w}
                     param_vals = {}
                     for pt in param_tokens:
                         if '=' in pt:
@@ -1140,20 +1182,47 @@ exit
                                 k, v = pt.split('=', 1)
                                 if k not in param_vals:
                                     param_vals[k] = v
-                    # Map body lines with net + param substitution
-                    import re
+                    # Map body lines with token-level net + param substitution.
+                    # Token-level avoids ordering bugs with sequential regex
+                    # (e.g., port VDD1→wire0 then internal wire0→n0_wire0
+                    #  would incorrectly map VDD1 to n0_wire0).
                     mapped_body = []
                     for sub_line in sub_def['body']:
-                        mapped = sub_line
-                        for port, net in net_map.items():
-                            mapped = re.sub(
-                                r'\b' + re.escape(port) + r'\b',
-                                net, mapped
-                            )
+                        sub_parts = sub_line.split()
+                        if not sub_parts or not sub_parts[0].startswith('X'):
+                            # Non-instance line: pass through
+                            mapped_body.append(sub_line)
+                            continue
+                        # Parse X line: Xname net1 net2 ... netN subckt_name p1=v1 ...
+                        prefix = sub_parts[0]
+                        remaining = sub_parts[1:]
+                        net_toks = []
+                        rest_toks = []
+                        for j, tok in enumerate(remaining):
+                            if '=' in tok:
+                                rest_toks = remaining[j:]
+                                break
+                            net_toks.append(tok)
+                        else:
+                            rest_toks = []
+                        # Last net token is subcircuit/model name
+                        if net_toks:
+                            model_tok = net_toks[-1]
+                            net_toks = net_toks[:-1]
+                        else:
+                            model_tok = None
+                        # Map each net token individually through net_map
+                        mapped_nets = [net_map.get(nt, nt) for nt in net_toks]
+                        # Reassemble line
+                        parts_out = [prefix] + mapped_nets
+                        if model_tok:
+                            parts_out.append(model_tok)
+                        parts_out.extend(rest_toks)
+                        mapped_line = ' '.join(parts_out)
                         # Substitute {param} references with values
                         for pk, pv in param_vals.items():
-                            mapped = mapped.replace('{' + pk + '}', pv)
-                        mapped_body.append(mapped)
+                            mapped_line = mapped_line.replace('{' + pk + '}', pv)
+                        mapped_body.append(mapped_line)
                     result.extend(inline_instances(mapped_body, depth + 1))
             return result
 
@@ -1176,11 +1245,15 @@ exit
 
         flat_body = inline_instances(resolved_body)
 
-        # Merge parallel devices: identical (nets, model, L) → sum W
+        # Merge parallel MOSFET devices: identical (nets, model, L) → sum W
+        # Keep C-elements (capacitors) as-is
         import re as _re
         merged = {}  # key=(nets_tuple, model, l_val) → total_w
         non_device = []
         for line in flat_body:
+            if line.startswith('C'):
+                non_device.append(line)
+                continue
             if not line.startswith('M'):
                 non_device.append(line)
                 continue
