@@ -128,6 +128,24 @@ def mimcap_array(pdk: MappedPDK, rows: int, columns: int, size: tuple[float,floa
 	for port_pair in port_pairs:
 		mimcap_arr << straight_route(pdk,port_pair[0],port_pair[1],width=rmult*pdk.get_grule(port_pair[2])["min_width"])
 
+	# On IHP SG13G2 the cap_cmim LVS device is defined by MIM overlapping
+	# *TopMetal1*, not by capmettop alone. The sg13g2 default_decorator adds a
+	# per-MIM TopMetal1 marker, but mimcap_array places each cap far enough
+	# apart that those markers stay as separate electrical regions - which
+	# extracts 6 floating cap top-plates instead of one shared parallel cap.
+	# Drawing one TopMetal1 rectangle over the whole array at this level
+	# unifies the top-plate net so LVS sees the caps as a parallel cluster.
+	if pdk.name in ('sg13g2', 'ihp130') and rows * columns > 1:
+		bbox = array_ref.bbox
+		x_min = float(bbox[0][0])
+		y_min = float(bbox[0][1])
+		x_max = float(bbox[1][0])
+		y_max = float(bbox[1][1])
+		mimcap_arr.add_polygon(
+			[(x_min, y_min), (x_max, y_min), (x_max, y_max), (x_min, y_max)],
+			layer=(126, 0),  # TopMetal1
+		)
+
 	# add netlist
 	mimcap_arr.info['netlist'] = __generate_mimcap_array_netlist(mimcap_single.info['netlist'], rows * columns)
 

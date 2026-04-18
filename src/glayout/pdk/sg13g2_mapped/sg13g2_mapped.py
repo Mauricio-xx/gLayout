@@ -27,7 +27,7 @@ Notes:
 
 from ..sg13g2_mapped.sg13g2_grules import grulesobj
 from ..mappedpdk import MappedPDK, SetupPDKFiles
-from .sg13g2_decorator import sg13g2_remove_nsd
+from .sg13g2_decorator import sg13g2_default_decorator
 from pathlib import Path
 import os
 import warnings
@@ -212,7 +212,7 @@ sg13g2_mapped_pdk = MappedPDK(
     pdk_files=pdk_files,
     grules=grulesobj,
     valid_bjt_sizes=sg13g2_valid_bjt_sizes,
-    default_decorator=sg13g2_remove_nsd,
+    default_decorator=sg13g2_default_decorator,
 )
 
 # GDS write settings: 1nm precision, 5nm layout grid per IHP DRC rules
